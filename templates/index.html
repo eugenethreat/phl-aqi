@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Air Quality Monitors</title>
+    <link href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css" rel="stylesheet">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: sans-serif; background: #f5f5f5; }
+
+        /* ─── HEADER ─────────────────────────── */
+        header {
+            background: white;
+            border-bottom: 1px solid #e5e5e5;
+            padding: 1.1rem 2rem;
+            display: flex;
+            align-items: baseline;
+            gap: 1rem;
+        }
+        header h1 { font-size: 1.4rem; }
+        header p { font-size: 0.85rem; color: #777; }
+
+        /* ─── MAP ────────────────────────────── */
+        .map-wrap { position: relative; height: 62vh; min-height: 420px; }
+        #map { width: 100%; height: 100%; }
+
+        .loading-overlay {
+            position: absolute; inset: 0;
+            background: rgba(255,255,255,0.75);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.9rem; color: #555;
+            z-index: 10; pointer-events: none;
+            transition: opacity 0.4s;
+        }
+        .loading-overlay.hidden { opacity: 0; }
+
+        /* ─── AQI LEGEND ─────────────────────── */
+        .legend {
+            position: absolute; bottom: 30px; right: 10px;
+            background: white; border-radius: 6px;
+            padding: 10px 14px;
+            box-shadow: 0 1px 5px rgba(0,0,0,0.2);
+            font-size: 0.75rem; z-index: 1;
+        }
+        .legend h3 { margin-bottom: 7px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; }
+        .legend-item { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+        .legend-swatch {
+            width: 13px; height: 13px; border-radius: 50%;
+            border: 1.5px solid rgba(0,0,0,0.12); flex-shrink: 0;
+        }
+
+        .legend-sources {
+            margin-top: 10px; padding-top: 8px;
+            border-top: 1px solid #eee;
+        }
+        .legend-source { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+        .source-swatch {
+            width: 13px; height: 13px; background: #888;
+            border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+            flex-shrink: 0;
+        }
+        .source-swatch.purpleair { border-radius: 50%; }
+        .source-swatch.clarity   { border-radius: 3px; }
+
+        /* ─── MARKERS ────────────────────────── */
+        .aqi-marker {
+            width: 36px; height: 36px;
+            border: 2.5px solid white;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+            cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 11px; font-weight: 700;
+            user-select: none;
+        }
+        .aqi-marker.purpleair { border-radius: 50%; }
+        .aqi-marker.clarity   { border-radius: 4px; }
+
+        /* ─── POPUPS ─────────────────────────── */
+        .maplibregl-popup-content {
+            border-radius: 8px; padding: 12px 16px;
+            font-family: sans-serif; min-width: 165px;
+        }
+        .popup-name { font-weight: 600; font-size: 0.9rem; margin-bottom: 5px; }
+        .popup-aqi  { font-size: 2.2rem; font-weight: 700; line-height: 1; }
+        .popup-category { font-size: 0.8rem; color: #555; margin-top: 3px; }
+        .popup-meta { font-size: 0.75rem; color: #777; margin-top: 7px; }
+        .popup-source { font-size: 0.7rem; color: #aaa; margin-top: 4px; }
+
+        /* ─── WIDGET GRID ────────────────────── */
+        .widgets-section { padding: 2rem; }
+        .widgets-section h2 { font-size: 1rem; font-weight: 600; color: #444; margin-bottom: 1.25rem; }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 1.25rem;
+        }
+        .monitor {
+            background: white; border-radius: 8px; padding: 1rem;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+        .monitor h2 { font-size: 0.9rem; color: #555; margin-bottom: 0.75rem; }
+    </style>
+</head>
+<body>
+
+<header>
+    <h1>Air Quality Monitors</h1>
+    <p>Philadelphia &mdash; US EPA AQI (PM2.5)</p>
+</header>
+
+<div class="map-wrap">
+    <div id="map"></div>
+    <div class="loading-overlay" id="loading">Loading sensor data&hellip;</div>
+
+    <div class="legend">
+        <h3>AQI</h3>
+        <div class="legend-item"><div class="legend-swatch" style="background:#00e400"></div>Good (0–50)</div>
+        <div class="legend-item"><div class="legend-swatch" style="background:#ffff00"></div>Moderate (51–100)</div>
+        <div class="legend-item"><div class="legend-swatch" style="background:#ff7e00"></div>USG (101–150)</div>
+        <div class="legend-item"><div class="legend-swatch" style="background:#ff0000"></div>Unhealthy (151–200)</div>
+        <div class="legend-item"><div class="legend-swatch" style="background:#8f3f97"></div>Very Unhealthy (201–300)</div>
+        <div class="legend-item"><div class="legend-swatch" style="background:#7e0023"></div>Hazardous (300+)</div>
+
+        <div class="legend-sources">
+            <div class="legend-source">
+                <div class="source-swatch purpleair"></div>PurpleAir
+            </div>
+            <div class="legend-source">
+                <div class="source-swatch clarity"></div>Clarity
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="widgets-section">
+    <h2>PurpleAir Sensors</h2>
+    <div class="grid">
+
+        <div class="monitor">
+            <h2>The Lighthouse</h2>
+            <div id='PurpleAirWidget_159037_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=K16FNH1GL9NIZFDR&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_159037_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Caribe Tower</h2>
+            <div id='PurpleAirWidget_196045_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=QRDB4GLAF1MPDFTH&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_196045_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Lillian Marrero</h2>
+            <div id='PurpleAirWidget_196097_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=PW2FLIFAXJNA7XRQ&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_196097_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Somerset Villas</h2>
+            <div id='PurpleAirWidget_159495_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=NO2LRRD9ESMXP6T0&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_159495_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>First Stop Recovery</h2>
+            <div id='PurpleAirWidget_180975_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=MUC5F2ANHE54EZ7K&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_180975_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Charles Library</h2>
+            <div id='PurpleAirWidget_120689_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=RZG5HSUW08QZI2Y1&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_120689_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Las Parcelas</h2>
+            <div id='PurpleAirWidget_159503_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=WCDJQIR7A8F4KIUK&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_159503_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Raices</h2>
+            <div id='PurpleAirWidget_157071_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=H4GKVNP6KBK70BUR&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_157071_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>WKM</h2>
+            <div id='PurpleAirWidget_265525_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=OB93GOSLDTPQ9VCS&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_265525_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>NSNP South</h2>
+            <div id='PurpleAirWidget_159559_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=WD03R2ROS174G93B&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_159559_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Sara Palmer</h2>
+            <div id='PurpleAirWidget_180853_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=EZ9OVVJKK7YPBTTG&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_180853_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Waterloo</h2>
+            <div id='PurpleAirWidget_159323_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=CH5QTZEQ81YMIIHX&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_159323_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+        <div class="monitor">
+            <h2>Henry</h2>
+            <div id='PurpleAirWidget_180893_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'>Loading PurpleAir Widget...</div>
+            <script src='https://www.purpleair.com/pa.widget.js?key=7NM3S5TH73PL534P&module=US_EPA_AQI&conversion=C0&average=10&layer=US_EPA_AQI&container=PurpleAirWidget_180893_module_US_EPA_AQI_conversion_C0_average_10_layer_US_EPA_AQI'></script>
+        </div>
+
+    </div>
+</div>
+
+<script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js"></script>
+<script>
+    // ─── AQI helpers ────────────────────────────────────────────────────────────
+
+    function pm25ToAqi(pm25) {
+        if (pm25 === null || pm25 === undefined || pm25 < 0) return null;
+        // EPA PM2.5 AQI breakpoints [cLow, cHigh, iLow, iHigh]
+        const bps = [
+            [0,     12.0,  0,   50],
+            [12.1,  35.4,  51,  100],
+            [35.5,  55.4,  101, 150],
+            [55.5,  150.4, 151, 200],
+            [150.5, 250.4, 201, 300],
+            [250.5, 350.4, 301, 400],
+            [350.5, 500.4, 401, 500],
+        ];
+        for (const [cLo, cHi, iLo, iHi] of bps) {
+            if (pm25 >= cLo && pm25 <= cHi) {
+                return Math.round(((iHi - iLo) / (cHi - cLo)) * (pm25 - cLo) + iLo);
+            }
+        }
+        return pm25 > 500 ? 500 : null;
+    }
+
+    function aqiColor(aqi) {
+        if (aqi === null) return '#aaaaaa';
+        if (aqi <= 50)  return '#00e400';
+        if (aqi <= 100) return '#ffff00';
+        if (aqi <= 150) return '#ff7e00';
+        if (aqi <= 200) return '#ff0000';
+        if (aqi <= 300) return '#8f3f97';
+        return '#7e0023';
+    }
+
+    // Use dark text on light AQI colors (good/moderate), white on everything else
+    function aqiTextColor(aqi) {
+        if (aqi === null) return '#ffffff';
+        return aqi <= 100 ? '#333333' : '#ffffff';
+    }
+
+    function aqiCategory(aqi) {
+        if (aqi === null) return 'No data';
+        if (aqi <= 50)  return 'Good';
+        if (aqi <= 100) return 'Moderate';
+        if (aqi <= 150) return 'Unhealthy for Sensitive Groups';
+        if (aqi <= 200) return 'Unhealthy';
+        if (aqi <= 300) return 'Very Unhealthy';
+        return 'Hazardous';
+    }
+
+    // ─── Map init ────────────────────────────────────────────────────────────────
+
+    const map = new maplibregl.Map({
+        container: 'map',
+        style: 'https://tiles.openfreemap.org/styles/positron',
+        center: [-75.1385, 39.8191],
+        zoom: 11.5,
+    });
+
+    map.addControl(new maplibregl.NavigationControl(), 'top-left');
+    map.addControl(new maplibregl.ScaleControl({ unit: 'imperial' }), 'bottom-left');
+
+    // ─── Marker creation ─────────────────────────────────────────────────────────
+
+    function addMarker(sensor) {
+        if (sensor.lat == null || sensor.lon == null) return;
+
+        const aqi   = pm25ToAqi(sensor.pm25);
+        const color = aqiColor(aqi);
+        const text  = aqiTextColor(aqi);
+
+        const el = document.createElement('div');
+        el.className = `aqi-marker ${sensor.source}`;
+        el.style.background = color;
+        el.style.color = text;
+        el.textContent = aqi !== null ? String(aqi) : '?';
+
+        const pm25Str = sensor.pm25 != null
+            ? sensor.pm25.toFixed(1) + ' µg/m³'
+            : 'N/A';
+
+        const sourceLabel = sensor.source === 'clarity' ? 'Clarity' : 'PurpleAir';
+
+        const popup = new maplibregl.Popup({ offset: 20, maxWidth: '240px' })
+            .setHTML(`
+                <div class="popup-name">${sensor.name}</div>
+                <div class="popup-aqi" style="color:${color}">
+                    ${aqi !== null ? aqi : '—'}
+                </div>
+                <div class="popup-category">${aqiCategory(aqi)}</div>
+                <div class="popup-meta">PM2.5: ${pm25Str}</div>
+                <div class="popup-source">${sourceLabel} &middot; US EPA AQI</div>
+            `);
+
+        new maplibregl.Marker({ element: el })
+            .setLngLat([sensor.lon, sensor.lat])
+            .setPopup(popup)
+            .addTo(map);
+    }
+
+    // ─── Data loading ────────────────────────────────────────────────────────────
+
+    async function loadSensors() {
+        try {
+            const [paRes, clarityRes] = await Promise.all([
+                fetch('/api/sensors'),
+                fetch('/api/clarity-sensors'),
+            ]);
+
+            const paSensors      = paRes.ok      ? await paRes.json()      : [];
+            const claritySensors = clarityRes.ok ? await clarityRes.json() : [];
+
+            [...paSensors, ...claritySensors].forEach(addMarker);
+        } catch (err) {
+            console.error('Failed to load sensor data:', err);
+        } finally {
+            document.getElementById('loading').classList.add('hidden');
+        }
+    }
+
+    map.on('load', loadSensors);
+</script>
+
+</body>
+</html>
