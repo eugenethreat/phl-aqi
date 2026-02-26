@@ -8,5 +8,4 @@ dependencies = [
     "fastapi[standard]>=0.115.0",
     "openaq>=0.7.0",
     "python-dotenv>=1.2.1",
-    "requests>=2.32.5",
 ]

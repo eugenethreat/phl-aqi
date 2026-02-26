@@ -1,14 +1,33 @@
 import asyncio
+import logging
 import os
 import time
+from contextlib import asynccontextmanager
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.templating import Jinja2Templates
+from openaq import AsyncOpenAQ
 
 from dotenv import load_dotenv
-load_dotenv()  
+load_dotenv()
+
+
+def _configure_logging():
+    env = os.environ.get("ENV", "development")
+    level = logging.DEBUG if env == "development" else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s  %(levelname)-8s  %(name)s: %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%SZ",
+    )
+
+
+_configure_logging()
+logger = logging.getLogger("airmonitors")
+
 
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key")
@@ -36,8 +55,13 @@ config = {
     "default": DevelopmentConfig,
 }
 
-app = FastAPI()
-templates = Jinja2Templates(directory="templates")
+
+def validate_config():
+    if Config.SECRET_KEY == "dev-secret-key":
+        logger.warning("SECRET_KEY is using the insecure default — set it in environment")
+    if not Config.PURPLEAIR_API_KEY:
+        logger.warning("PURPLEAIR_API_KEY is not set — PurpleAir requests will fail")
+
 
 PURPLEAIR_SENSORS = [
     {"name": "The Lighthouse", "index": 159037},
@@ -64,6 +88,30 @@ PHILLY_RADIUS_M = 25000
 # Simple in-memory cache so we don't hammer OpenAQ on every page load
 _clarity_cache: dict = {"data": None, "ts": 0.0}
 CLARITY_CACHE_TTL = 300  # seconds
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    validate_config()
+    logger.info("Application startup complete")
+    yield
+    logger.info("Application shutdown complete")
+
+
+app = FastAPI(lifespan=lifespan)
+templates = Jinja2Templates(directory="templates")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 
 @app.get("/")
@@ -112,55 +160,40 @@ async def get_clarity_sensors():
     Returns Clarity sensor locations and latest PM2.5 readings sourced from OpenAQ.
 
     OpenAQ aggregates ~63 Clarity sensors in the Philadelphia area under provider ID 166.
-    Results are cached for 5 minutes to avoid excessive API calls (one call to list
-    locations + one concurrent call per sensor to fetch the latest reading).
+    Results are cached for 5 minutes. Latest values are embedded in the locations.list()
+    response, so only one API call is needed.
     """
     now = time.monotonic()
     if _clarity_cache["data"] is not None and now - _clarity_cache["ts"] < CLARITY_CACHE_TTL:
         return _clarity_cache["data"]
 
-    headers = {"X-API-Key": Config.OPENAQ_API_KEY}
+    api_key = Config.OPENAQ_API_KEY or None  # SDK expects None, not empty string
 
-    async with httpx.AsyncClient() as client:
-        # Step 1: get all Clarity locations in the Philadelphia area
-        resp = await client.get(
-            "https://api.openaq.org/v3/locations",
-            headers=headers,
-            params={
-                "providers_id": OPENAQ_CLARITY_PROVIDER_ID,
-                "coordinates": PHILLY_CENTER,
-                "radius": PHILLY_RADIUS_M,
-                "limit": 100,
-            },
-            timeout=15.0,
-        )
-        resp.raise_for_status()
-        locations = resp.json().get("results", [])
-
-        # Step 2: fetch latest measurement for every location, all in parallel
-        async def fetch_latest(loc: dict) -> tuple[dict, float | None]:
-            try:
-                r = await client.get(
-                    f"https://api.openaq.org/v3/locations/{loc['id']}/latest",
-                    headers=headers,
-                    timeout=10.0,
-                )
-                if r.is_success:
-                    results = r.json().get("results", [])
-                    if results:
-                        return loc, results[0].get("value")
-            except Exception:
-                pass
+    async def fetch_latest(loc, client) -> tuple:
+        try:
+            latest = await client.locations.latest(loc.id)
+            value = latest.results[0].value if latest.results else None
+            return loc, value
+        except Exception:
             return loc, None
 
-        pairs = await asyncio.gather(*[fetch_latest(loc) for loc in locations])
+    async with AsyncOpenAQ(api_key=api_key) as client:
+        locations_resp = await client.locations.list(
+            providers_id=OPENAQ_CLARITY_PROVIDER_ID,
+            coordinates=(39.8191, -75.1385),
+            radius=PHILLY_RADIUS_M,
+            limit=100,
+        )
+        pairs = await asyncio.gather(
+            *[fetch_latest(loc, client) for loc in locations_resp.results]
+        )
 
     result = [
         {
-            "name": loc["name"],
-            "sensor_index": loc["id"],
-            "lat": loc["coordinates"]["latitude"],
-            "lon": loc["coordinates"]["longitude"],
+            "name": loc.name,
+            "sensor_index": loc.id,
+            "lat": loc.coordinates.latitude,
+            "lon": loc.coordinates.longitude,
             "pm25": pm25,
             "source": "clarity",
         }

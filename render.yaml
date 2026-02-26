@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: airmonitors
+    runtime: python
+    region: ohio
+    plan: free
+    buildCommand: pip install uv && uv sync --frozen
+    startCommand: uv run uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: PURPLEAIR_API_KEY
+        sync: false
+      - key: OPENAQ_API_KEY
+        sync: false
